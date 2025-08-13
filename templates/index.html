@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Live Webcam Stream</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      text-align: center;
+      padding: 30px;
+      background-color: #f8f9fa;
+    }
+    select, button {
+      padding: 10px 20px;
+      font-size: 16px;
+      margin: 10px;
+      border-radius: 6px;
+      border: none;
+    }
+    button {
+      background-color: #007bff;
+      color: white;
+      cursor: pointer;
+    }
+    button:hover {
+      background-color: #0056b3;
+    }
+    #stopBtn {
+      background-color: #dc3545;
+    }
+    #stopBtn:hover {
+      background-color: #c82333;
+    }
+    #killBtn {
+      background-color: #6c757d;
+    }
+    #killBtn:hover {
+      background-color: #5a6268;
+    }
+    video {
+      border: 2px solid #333;
+      margin-top: 20px;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>📷 Live Webcam Stream via HLS</h1>
+
+  <!-- Dropdown to select camera -->
+  <label for="camSelect">Select Camera:</label>
+  <select id="camSelect">
+    <option value="cam1" selected>MP4 - Video 1</option>
+    <option value="cam2">MP4 - Video 2</option>
+    <option value="cam3">MP4 - Video 3</option>
+    <option value="cam4">Webcam</option>
+    <option value="cam5">RTSP Stream</option>
+  </select>
+
+  <!-- Buttons -->
+  <div>
+    <button onclick="startStream()">▶️ Start Streaming</button>
+    <button id="stopBtn" onclick="stopStream()">🛑 Stop Streaming</button>
+    <button id="killBtn" onclick="forceKill()">💣 Force Kill FFmpeg</button>
+  </div>
+
+  <!-- Current Camera Info -->
+  <div id="camera-label">Current Camera: <strong id="camNameDisplay">cam1</strong></div>
+
+  <!-- Video Player -->
+  <video id="video" controls autoplay muted width="720" height="480"></video>
+
+  <script>
+    let hls;
+    const video = document.getElementById('video');
+    const camSelect = document.getElementById('camSelect');
+    const camNameDisplay = document.getElementById('camNameDisplay');
+
+    // === NEW: Generate persistent viewer_id ===
+    let viewerId = localStorage.getItem("viewerId");
+    if (!viewerId) {
+      viewerId = "v" + Math.random().toString(36).substr(2, 9);
+      localStorage.setItem("viewerId", viewerId);
+    }
+
+    function getVideoSrc(cam) {
+      return `/static/stream/${cam}/index.m3u8`;
+    }
+
+    function startStream() {
+      const cam = camSelect.value;
+      camNameDisplay.innerText = cam;
+
+      fetch(`/start_stream?cam=${cam}&viewer_id=${viewerId}`)
+        .then(res => res.json ? res.json() : res.text())
+        .then(() => {
+          const videoSrc = getVideoSrc(cam);
+          if (hls) {
+            hls.destroy();
+          }
+
+          if (Hls.isSupported()) {
+            hls = new Hls();
+            hls.loadSource(videoSrc);
+            hls.attachMedia(video);
+            hls.on(Hls.Events.MANIFEST_PARSED, function () {
+              video.play();
+            });
+          } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+            video.src = videoSrc;
+            video.addEventListener('loadedmetadata', () => video.play());
+          } else {
+            alert("Your browser doesn't support HLS playback.");
+          }
+        })
+        .catch(err => {
+          console.error(err);
+          alert("Failed to start stream.");
+        });
+    }
+
+    function stopStream() {
+      const cam = camSelect.value;
+      fetch('/stop_stream', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ cam: cam })
+      })
+      .then(res => res.json())
+      .then(data => {
+        alert(data.message);
+        if (hls) hls.destroy();
+        video.pause();
+        video.src = "";
+      })
+      .catch(err => {
+        console.error(err);
+        alert("Failed to stop stream.");
+      });
+    }
+
+    function forceKill() {
+      fetch('/kill_all_ffmpeg', {
+        method: 'POST'
+      })
+      .then(res => res.json())
+      .then(data => {
+        alert(data.message);
+        if (hls) hls.destroy();
+        video.pause();
+        video.src = "";
+      })
+      .catch(err => {
+        console.error(err);
+        alert("Failed to kill ffmpeg processes.");
+      });
+    }
+
+    // === NEW: Send heartbeat to server ===
+    function sendHeartbeat(cam) {
+      fetch('/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cam: cam, viewer_id: viewerId })
+      }).catch(() => {});
+    }
+
+    // Send heartbeat every 2s if video is playing and tab is visible
+    setInterval(() => {
+      if (!video.paused && !document.hidden) {
+        sendHeartbeat(camSelect.value);
+      }
+    }, 2000);
+
+    // === NEW: Force live refresh when coming back to tab ===
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && hls) {
+        const cam = camSelect.value;
+        const videoSrc = getVideoSrc(cam) + `?t=${Date.now()}`; // prevent cache
+        hls.loadSource(videoSrc);
+        hls.attachMedia(video);
+        video.play();
+      }
+    });
+
+    window.onload = () => {
+      camNameDisplay.innerText = camSelect.value;
+    };
+  </script>
+
+</body>
+</html>
